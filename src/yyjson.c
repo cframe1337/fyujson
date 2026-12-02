@@ -308,6 +308,55 @@ uint32_t yyjson_version(void) {
 #endif
 
 /*
+ SIMD support.
+
+ fyujson requires a SIMD instruction set: SSE2 on x86/x64, NEON on ARM.
+ The vector width is 16 bytes for SSE2/NEON and 32 bytes for AVX2. AVX2 is
+ used when the compiler target enables it (for example `-march=native`), no
+ runtime CPU dispatch is performed.
+
+ Define YYJSON_ENABLE_SCALAR_FALLBACK as 1 to build the scalar reference paths
+ on unsupported architectures. This is for testing only and is not a supported
+ configuration.
+ */
+#undef YYJSON_HAS_SIMD
+#undef YYJSON_SIMD_SSE2
+#undef YYJSON_SIMD_AVX2
+#undef YYJSON_SIMD_NEON
+#if YYJSON_DISABLE_SIMD || YYJSON_FREESTANDING
+#   define YYJSON_HAS_SIMD 0
+#elif defined(__AVX2__)
+#   define YYJSON_HAS_SIMD 1
+#   define YYJSON_SIMD_AVX2 1
+#   include <immintrin.h>
+#elif defined(__SSE2__) || defined(_M_X64) || \
+    (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#   define YYJSON_HAS_SIMD 1
+#   define YYJSON_SIMD_SSE2 1
+#   include <emmintrin.h>
+#elif defined(__ARM_NEON) || defined(__ARM_NEON__)
+#   define YYJSON_HAS_SIMD 1
+#   define YYJSON_SIMD_NEON 1
+#   include <arm_neon.h>
+#else
+#   define YYJSON_HAS_SIMD 0
+#endif
+
+#ifndef YYJSON_SIMD_SSE2
+#   define YYJSON_SIMD_SSE2 0
+#endif
+#ifndef YYJSON_SIMD_AVX2
+#   define YYJSON_SIMD_AVX2 0
+#endif
+#ifndef YYJSON_SIMD_NEON
+#   define YYJSON_SIMD_NEON 0
+#endif
+
+#if !YYJSON_HAS_SIMD && !YYJSON_ENABLE_SCALAR_FALLBACK
+#   error "fyujson requires SSE2 (x86/x64) or NEON (ARM); define YYJSON_ENABLE_SCALAR_FALLBACK=1 to build the unsupported scalar reference"
+#endif
+
+/*
  Estimated initial ratio of the JSON data (data_size / value_count).
  For example:
 
@@ -670,9 +719,13 @@ static_inline void byte_move_16(void *dst, const void *src) {
 #endif
 }
 
-/** Same as `memmove(dst, src, n)`, but only `dst <= src` and `n <= 16`. */
+/** Same as `memmove(dst, src, n)`, but only `dst <= src` and `n <= 32`.
+    May copy 1-2 extra bytes when `n` is odd or greater than 31, which is
+    safe in our reader because the destination always trails the source and
+    the extra bytes stay inside the input buffer. */
 static_inline void byte_move_forward(void *dst, void *src, usize n) {
     char *d = (char *)dst, *s = (char *)src;
+    if (n >= 16) { byte_move_16(d, s); n -= 16; d += 16; s += 16; }
     n += (n % 2); /* round up to even */
     if (n == 16) { byte_move_16(d, s); return; }
     if (n >= 8) { byte_move_8(d, s); n -= 8; d += 8; s += 8; }
@@ -2061,6 +2114,209 @@ static_inline u32 u64_tz_bits(u64 v) {
     return table[((v & (~v + 1)) * U64(0x022FDD63, 0xCC95386D)) >> 58];
 #endif
 }
+
+/*==============================================================================
+ * MARK: - SIMD Utils (Private)
+ *============================================================================*/
+
+#if YYJSON_HAS_SIMD
+
+/* Vectors are 32 bytes wide with AVX2 and 16 bytes wide otherwise.
+   The scanners below produce a bitmask with one bit (or nibble) per byte. */
+#if YYJSON_SIMD_AVX2
+#   define YYJSON_SIMD_BYTES 32
+typedef __m256i yyjson_vec;
+#elif YYJSON_SIMD_SSE2
+#   define YYJSON_SIMD_BYTES 16
+typedef __m128i yyjson_vec;
+#else
+#   define YYJSON_SIMD_BYTES 16
+typedef uint8x16_t yyjson_vec;
+#endif
+
+/** Broadcast one byte to all lanes. */
+static_inline yyjson_vec yyjson_vec_set1_u8(u8 val) {
+#if YYJSON_SIMD_AVX2
+    return _mm256_set1_epi8((char)val);
+#elif YYJSON_SIMD_SSE2
+    return _mm_set1_epi8((char)val);
+#else
+    return vdupq_n_u8(val);
+#endif
+}
+
+/** Load a full vector from unaligned memory. */
+static_inline yyjson_vec yyjson_vec_load(const void *ptr) {
+#if YYJSON_SIMD_AVX2
+    return _mm256_loadu_si256((const __m256i *)(const void *)ptr);
+#elif YYJSON_SIMD_SSE2
+    return _mm_loadu_si128((const __m128i *)(const void *)ptr);
+#else
+    return vld1q_u8((const u8 *)ptr);
+#endif
+}
+
+/** Store a full vector to unaligned memory. */
+static_inline void yyjson_vec_store(void *ptr, yyjson_vec vec) {
+#if YYJSON_SIMD_AVX2
+    _mm256_storeu_si256((__m256i *)(void *)ptr, vec);
+#elif YYJSON_SIMD_SSE2
+    _mm_storeu_si128((__m128i *)(void *)ptr, vec);
+#else
+    vst1q_u8((u8 *)ptr, vec);
+#endif
+}
+
+/** Bitwise OR. */
+static_inline yyjson_vec yyjson_vec_or(yyjson_vec a, yyjson_vec b) {
+#if YYJSON_SIMD_AVX2
+    return _mm256_or_si256(a, b);
+#elif YYJSON_SIMD_SSE2
+    return _mm_or_si128(a, b);
+#else
+    return vorrq_u8(a, b);
+#endif
+}
+
+/** Bitwise XOR. */
+static_inline yyjson_vec yyjson_vec_xor(yyjson_vec a, yyjson_vec b) {
+#if YYJSON_SIMD_AVX2
+    return _mm256_xor_si256(a, b);
+#elif YYJSON_SIMD_SSE2
+    return _mm_xor_si128(a, b);
+#else
+    return veorq_u8(a, b);
+#endif
+}
+
+/** Compare bytes for equality. */
+static_inline yyjson_vec yyjson_vec_cmpeq(yyjson_vec vec, u8 val) {
+#if YYJSON_SIMD_AVX2
+    return _mm256_cmpeq_epi8(vec, yyjson_vec_set1_u8(val));
+#elif YYJSON_SIMD_SSE2
+    return _mm_cmpeq_epi8(vec, yyjson_vec_set1_u8(val));
+#else
+    return vceqq_u8(vec, yyjson_vec_set1_u8(val));
+#endif
+}
+
+/** Compare bytes as signed: true for `val < 0x20` (matches `0x80-0xFF` too). */
+static_inline yyjson_vec yyjson_vec_cmplt_0x20(yyjson_vec vec) {
+#if YYJSON_SIMD_AVX2
+    return _mm256_cmpgt_epi8(yyjson_vec_set1_u8(0x20), vec);
+#elif YYJSON_SIMD_SSE2
+    /* SSE2 only has cmpgt for bytes, swap the operands. */
+    return _mm_cmpgt_epi8(yyjson_vec_set1_u8(0x20), vec);
+#else
+    return vcltq_s8(vreinterpretq_s8_u8(vec), vdupq_n_s8(0x20));
+#endif
+}
+
+/** Compare bytes as unsigned: true for `val < 0x20`. */
+static_inline yyjson_vec yyjson_vec_cmpltu_0x20(yyjson_vec vec) {
+    /* Flip the sign bit so the unsigned comparison becomes a signed one:
+       b < 0x20  <==>  signed(b ^ 0x80) < signed(0x20 ^ 0x80) = signed(0xA0). */
+    yyjson_vec flipped = yyjson_vec_xor(vec, yyjson_vec_set1_u8(0x80));
+    yyjson_vec limit = yyjson_vec_set1_u8(0xA0);
+#if YYJSON_SIMD_AVX2
+    return _mm256_cmpgt_epi8(limit, flipped);
+#elif YYJSON_SIMD_SSE2
+    return _mm_cmpgt_epi8(limit, flipped);
+#else
+    return vcltq_s8(vreinterpretq_s8_u8(flipped),
+                    vreinterpretq_s8_u8(limit));
+#endif
+}
+
+/** Bitwise `b & ~a`. */
+static_inline yyjson_vec yyjson_vec_andnot(yyjson_vec a, yyjson_vec b) {
+#if YYJSON_SIMD_AVX2
+    return _mm256_andnot_si256(a, b);
+#elif YYJSON_SIMD_SSE2
+    return _mm_andnot_si128(a, b);
+#else
+    return vbicq_u8(b, a);
+#endif
+}
+
+/** Return a vector with all bits set. */
+static_inline yyjson_vec yyjson_vec_ones(void) {
+    return yyjson_vec_set1_u8(0xFF);
+}
+
+/** Get the most significant bit of each byte. */
+static_inline u64 yyjson_vec_movemask(yyjson_vec vec) {
+#if YYJSON_SIMD_AVX2
+    return (u32)_mm256_movemask_epi8(vec);
+#elif YYJSON_SIMD_SSE2
+    return (u32)_mm_movemask_epi8(vec);
+#else
+    /* Narrow each 16-bit lane to a nibble: byte 0 -> bits 0-3,
+       byte 1 -> bits 4-7, and so on. A matching byte (0xFF) sets the
+       bit at position 4*i+3 for byte i. */
+    uint8x8_t nib = vshrn_n_u16(vreinterpretq_u16_u8(vec), 4);
+    return vget_lane_u64(vreinterpret_u64_u8(nib), 0);
+#endif
+}
+
+/** Index of the first non-zero mask byte. */
+static_inline u32 yyjson_mask_first(u64 mask) {
+#if YYJSON_SIMD_NEON
+    return (u32)(u64_tz_bits(mask) >> 2);
+#else
+    return (u32)u64_tz_bits(mask);
+#endif
+}
+
+/** Scan for a string terminator: quote, backslash, control or non-ASCII. */
+static_inline u64 yyjson_vec_scan_str(yyjson_vec vec, u8 quo) {
+    yyjson_vec m = yyjson_vec_or(yyjson_vec_or(yyjson_vec_cmpeq(vec, quo),
+                                               yyjson_vec_cmpeq(vec, '\\')),
+                                 yyjson_vec_cmplt_0x20(vec));
+    return yyjson_vec_movemask(m);
+}
+
+/** Scan for a byte that needs the writer's attention.
+
+    With `esc_slash`, '/' also needs escaping.
+    With `esc_unicode`, non-ASCII bytes (>= 0x80) also need escaping. */
+static_inline u64 yyjson_vec_scan_str_write(yyjson_vec vec, bool esc_slash,
+                                            bool esc_unicode) {
+    yyjson_vec m = yyjson_vec_or(yyjson_vec_or(yyjson_vec_cmpeq(vec, '"'),
+                                               yyjson_vec_cmpeq(vec, '\\')),
+                                 esc_unicode ? yyjson_vec_cmplt_0x20(vec)
+                                             : yyjson_vec_cmpltu_0x20(vec));
+    if (esc_slash) m = yyjson_vec_or(m, yyjson_vec_cmpeq(vec, '/'));
+    return yyjson_vec_movemask(m);
+}
+
+/** Scan for non-whitespace bytes: space, tab, newline, carriage return. */
+static_inline u64 yyjson_vec_scan_space(yyjson_vec vec) {
+    yyjson_vec m = yyjson_vec_or(yyjson_vec_or(yyjson_vec_cmpeq(vec, ' '),
+                                               yyjson_vec_cmpeq(vec, '\t')),
+                                 yyjson_vec_or(yyjson_vec_cmpeq(vec, '\n'),
+                                               yyjson_vec_cmpeq(vec, '\r')));
+    return yyjson_vec_movemask(yyjson_vec_andnot(m, yyjson_vec_ones()));
+}
+
+#endif /* YYJSON_HAS_SIMD */
+
+/** Skip JSON whitespace: space, tab, newline, carriage return. */
+static_inline u8 *skip_space_fast(u8 *cur, u8 *eof) {
+    /* Fast reject: most skips stop at the first byte (minified JSON). */
+    if (likely(!char_is_space(*cur))) return cur;
+#if YYJSON_HAS_SIMD
+    /* SIMD scan pays off for longer runs (indented JSON). */
+    while (likely(cur <= eof && (usize)(eof - cur) >= YYJSON_SIMD_BYTES)) {
+        u64 mask = yyjson_vec_scan_space(yyjson_vec_load(cur));
+        if (likely(mask)) return cur + yyjson_mask_first(mask);
+        cur += YYJSON_SIMD_BYTES;
+    }
+#endif
+    while (char_is_space(*cur)) cur++;
+    return cur;
+}
+
 
 /** Multiplies two 64-bit unsigned integers (a * b),
     returns the 128-bit result as 'hi' and 'lo'. */
@@ -3506,7 +3762,7 @@ static_noinline bool skip_trivia(u8 **ptr, u8 *eof, yyjson_read_flag flg) {
         u8 *loop_begin = cur;
 
         /* skip standard whitespace */
-        while(char_is_space(*cur)) cur++;
+        cur = skip_space_fast(cur, eof);
 
         /* skip extended whitespace */
         if (has_allow(EXT_WHITESPACE)) {
@@ -4865,6 +5121,28 @@ static_inline bool read_uni_esc(u8 **src_ptr, u8 **dst_ptr, const char **msg) {
 #undef return_err
 }
 
+#if YYJSON_HAS_SIMD
+/** Skip ASCII characters in a double-quoted string.
+    Returns the position of the quote, backslash, control character or
+    non-ASCII byte that stopped it. */
+static_inline u8 *str_skip_ascii_simd(u8 *src, u8 *eof) {
+    if (likely(src <= eof && (usize)(eof - src) >= YYJSON_SIMD_BYTES)) {
+        u64 mask = yyjson_vec_scan_str(yyjson_vec_load(src), '"');
+        if (likely(mask)) return src + yyjson_mask_first(mask);
+        src += YYJSON_SIMD_BYTES;
+        while (likely(src <= eof &&
+                      (usize)(eof - src) >= YYJSON_SIMD_BYTES)) {
+            mask = yyjson_vec_scan_str(yyjson_vec_load(src), '"');
+            if (likely(mask)) return src + yyjson_mask_first(mask);
+            src += YYJSON_SIMD_BYTES;
+        }
+    }
+    /* The input is zero-padded, so this always stops at the end. */
+    while (char_is_ascii_skip(*src)) src++;
+    return src;
+}
+#endif
+
 /**
  Read a JSON string.
  @param quo The quote character (single quote or double quote).
@@ -4925,18 +5203,40 @@ skip_ascii:
     if (likely(char_is_ascii_skip(src[i]))) {} \
     else goto skip_ascii_stop##i;
 
+#define expr_jump2(i) \
+    if (likely(char_is_ascii_skip(src[i]))) {} \
+    else goto skip_ascii_stop2_##i;
+
 #define expr_stop(i) \
     skip_ascii_stop##i: \
     src += i; \
     goto skip_ascii_end;
 
+#define expr_stop2(i) \
+    skip_ascii_stop2_##i: \
+    src += i; \
+    goto skip_ascii_end;
+
     repeat16_incr(expr_jump)
     src += 16;
+#if YYJSON_HAS_SIMD
+    /* strings shorter than 32 bytes stay on the scalar fast path above */
+    repeat16_incr(expr_jump2)
+    src += 16;
+    src = str_skip_ascii_simd(src, eof);
+    goto skip_ascii_end;
+#else
     goto skip_ascii;
+#endif
     repeat16_incr(expr_stop)
+#if YYJSON_HAS_SIMD
+    repeat16_incr(expr_stop2)
+#endif
 
 #undef expr_jump
 #undef expr_stop
+#undef expr_jump2
+#undef expr_stop2
     } else {
 #define expr_jump(i) \
     if (likely(char_is_ascii_skip_sq(src[i]))) {} \
@@ -5126,6 +5426,27 @@ copy_ascii:
 
     byte_move_16(dst, src);
     dst += 16; src += 16;
+#if YYJSON_HAS_SIMD
+    if (quo == '"') {
+        while (likely(src <= eof &&
+                      (usize)(eof - src) >= YYJSON_SIMD_BYTES)) {
+            yyjson_vec vec = yyjson_vec_load(src);
+            u64 mask = yyjson_vec_scan_str(vec, '"');
+            if (unlikely(mask)) {
+                u32 len = yyjson_mask_first(mask);
+                byte_move_forward(dst, src, len);
+                src += len;
+                dst += len;
+                goto copy_utf8;
+            }
+            yyjson_vec_store(dst, vec);
+            src += YYJSON_SIMD_BYTES;
+            dst += YYJSON_SIMD_BYTES;
+        }
+        while (char_is_ascii_skip(*src)) *dst++ = *src++;
+        goto copy_utf8;
+    }
+#endif
     goto copy_ascii;
 
     /*
@@ -5245,6 +5566,11 @@ skip_ascii:
 
 #define expr_stop(i) \
     skip_ascii_stop##i: \
+    src += i; \
+    goto skip_ascii_end;
+
+#define expr_stop2(i) \
+    skip_ascii_stop2_##i: \
     src += i; \
     goto skip_ascii_end;
 
@@ -5437,7 +5763,7 @@ static_noinline yyjson_doc *read_root_single(u8 *hdr, u8 *cur, u8 *eof,
 doc_end:
     /* check invalid contents after json document */
     if (unlikely(cur < eof) && !has_flg(STOP_WHEN_DONE)) {
-        while (char_is_space(*cur)) cur++;
+        cur = skip_space_fast(cur, eof);
         if (has_allow(TRIVIA) && char_is_trivia(*cur)) {
             if (!skip_trivia(&cur, eof, flg) && cur == eof) {
                 goto fail_comment;
@@ -5623,7 +5949,7 @@ arr_val_begin:
         goto fail_trailing_comma;
     }
     if (char_is_space(*cur)) {
-        while (char_is_space(*++cur));
+        cur = skip_space_fast(cur + 1, eof);
         goto arr_val_begin;
     }
     if (has_allow(INF_AND_NAN) &&
@@ -5655,7 +5981,7 @@ arr_val_end:
         goto arr_end;
     }
     if (char_is_space(*cur)) {
-        while (char_is_space(*++cur));
+        cur = skip_space_fast(cur + 1, eof);
         goto arr_val_end;
     }
     if (has_allow(TRIVIA) && char_is_trivia(*cur)) {
@@ -5717,7 +6043,7 @@ obj_key_begin:
         goto fail_trailing_comma;
     }
     if (char_is_space(*cur)) {
-        while (char_is_space(*++cur));
+        cur = skip_space_fast(cur + 1, eof);
         goto obj_key_begin;
     }
     if (has_allow(SINGLE_QUOTED_STR) && *cur == '\'') {
@@ -5746,7 +6072,7 @@ obj_key_end:
         goto obj_val_begin;
     }
     if (char_is_space(*cur)) {
-        while (char_is_space(*++cur));
+        cur = skip_space_fast(cur + 1, eof);
         goto obj_key_end;
     }
     if (has_allow(TRIVIA) && char_is_trivia(*cur)) {
@@ -5798,7 +6124,7 @@ obj_val_begin:
         goto fail_literal_null;
     }
     if (char_is_space(*cur)) {
-        while (char_is_space(*++cur));
+        cur = skip_space_fast(cur + 1, eof);
         goto obj_val_begin;
     }
     if (has_allow(INF_AND_NAN) &&
@@ -5830,7 +6156,7 @@ obj_val_end:
         goto obj_end;
     }
     if (char_is_space(*cur)) {
-        while (char_is_space(*++cur));
+        cur = skip_space_fast(cur + 1, eof);
         goto obj_val_end;
     }
     if (has_allow(TRIVIA) && char_is_trivia(*cur)) {
@@ -5860,7 +6186,7 @@ obj_end:
 doc_end:
     /* check invalid contents after json document */
     if (unlikely(cur < eof) && !has_flg(STOP_WHEN_DONE)) {
-        while (char_is_space(*cur)) cur++;
+        cur = skip_space_fast(cur, eof);
         if (has_allow(TRIVIA) && char_is_trivia(*cur)) {
             if (!skip_trivia(&cur, eof, flg) && cur == eof) {
                 goto fail_comment;
@@ -6067,7 +6393,7 @@ arr_val_begin:
         goto fail_trailing_comma;
     }
     if (char_is_space(*cur)) {
-        while (char_is_space(*++cur));
+        cur = skip_space_fast(cur + 1, eof);
         goto arr_val_begin;
     }
     if (has_allow(INF_AND_NAN) &&
@@ -6103,7 +6429,7 @@ arr_val_end:
         goto arr_end;
     }
     if (char_is_space(*cur)) {
-        while (char_is_space(*++cur));
+        cur = skip_space_fast(cur + 1, eof);
         goto arr_val_end;
     }
     if (has_allow(TRIVIA) && char_is_trivia(*cur)) {
@@ -6179,7 +6505,7 @@ obj_key_begin:
         goto fail_trailing_comma;
     }
     if (char_is_space(*cur)) {
-        while (char_is_space(*++cur));
+        cur = skip_space_fast(cur + 1, eof);
         goto obj_key_begin;
     }
     if (has_allow(SINGLE_QUOTED_STR) && *cur == '\'') {
@@ -6212,7 +6538,7 @@ obj_key_end:
         goto obj_val_begin;
     }
     if (char_is_space(*cur)) {
-        while (char_is_space(*++cur));
+        cur = skip_space_fast(cur + 1, eof);
         goto obj_key_end;
     }
     if (has_allow(TRIVIA) && char_is_trivia(*cur)) {
@@ -6264,7 +6590,7 @@ obj_val_begin:
         goto fail_literal_null;
     }
     if (char_is_space(*cur)) {
-        while (char_is_space(*++cur));
+        cur = skip_space_fast(cur + 1, eof);
         goto obj_val_begin;
     }
     if (has_allow(INF_AND_NAN) &&
@@ -6300,7 +6626,7 @@ obj_val_end:
         goto obj_end;
     }
     if (char_is_space(*cur)) {
-        while (char_is_space(*++cur));
+        cur = skip_space_fast(cur + 1, eof);
         goto obj_val_end;
     }
     if (has_allow(TRIVIA) && char_is_trivia(*cur)) {
@@ -6332,7 +6658,7 @@ obj_end:
 doc_end:
     /* check invalid contents after json document */
     if (unlikely(cur < eof) && !has_flg(STOP_WHEN_DONE)) {
-        while (char_is_space(*cur)) cur++;
+        cur = skip_space_fast(cur, eof);
         if (has_allow(TRIVIA) && char_is_trivia(*cur)) {
             if (!skip_trivia(&cur, eof, flg) && cur == eof) {
                 goto fail_comment;
@@ -6423,7 +6749,7 @@ yyjson_doc *yyjson_read_opts(char *dat, usize len,
 
     /* skip empty contents before json document */
     if (unlikely(!char_is_ctn(*cur))) {
-        while (char_is_space(*cur)) cur++;
+        cur = skip_space_fast(cur, eof);
         if (unlikely(!char_is_ctn(*cur))) {
             if (has_allow(TRIVIA) && char_is_trivia(*cur)) {
                 if (!skip_trivia(&cur, eof, flg) && cur == eof) {
@@ -6906,7 +7232,7 @@ yyjson_doc *yyjson_incr_read(yyjson_incr_state *state, size_t len,
 doc_begin:
     /* skip empty contents before json document */
     if (unlikely(!char_is_ctn(*cur))) {
-        while (char_is_space(*cur)) cur++;
+        cur = skip_space_fast(cur, end);
         if (unlikely(cur >= end)) goto unexpected_end; /* input data is empty */
     }
 
@@ -7051,7 +7377,7 @@ arr_val_continue:
         goto fail_trailing_comma;
     }
     if (char_is_space(*cur)) {
-        while (char_is_space(*++cur));
+        cur = skip_space_fast(cur + 1, end);
         goto arr_val_continue;
     }
     goto fail_character_val;
@@ -7072,7 +7398,7 @@ arr_val_end:
         goto arr_end;
     }
     if (char_is_space(*cur)) {
-        while (char_is_space(*++cur));
+        cur = skip_space_fast(cur + 1, end);
         goto arr_val_end;
     }
     goto fail_character_arr_end;
@@ -7133,7 +7459,7 @@ obj_key_continue:
         goto fail_trailing_comma;
     }
     if (char_is_space(*cur)) {
-        while (char_is_space(*++cur));
+        cur = skip_space_fast(cur + 1, end);
         goto obj_key_continue;
     }
     goto fail_character_obj_key;
@@ -7145,7 +7471,7 @@ obj_key_end:
         goto obj_val_begin;
     }
     if (char_is_space(*cur)) {
-        while (char_is_space(*++cur));
+        cur = skip_space_fast(cur + 1, end);
         goto obj_key_end;
     }
     goto fail_character_obj_sep;
@@ -7193,7 +7519,7 @@ obj_val_continue:
         goto fail_literal_null;
     }
     if (char_is_space(*cur)) {
-        while (char_is_space(*++cur));
+        cur = skip_space_fast(cur + 1, end);
         goto obj_val_continue;
     }
     goto fail_character_val;
@@ -7214,7 +7540,7 @@ obj_val_end:
         goto obj_end;
     }
     if (char_is_space(*cur)) {
-        while (char_is_space(*++cur));
+        cur = skip_space_fast(cur + 1, end);
         goto obj_val_end;
     }
     goto fail_character_obj_end;
@@ -7243,7 +7569,7 @@ doc_end:
     if (unlikely(cur < end || len < state->buf_len) &&
         !has_flg(STOP_WHEN_DONE)) {
         save_incr_state(doc_end);
-        while (char_is_space(*cur)) cur++;
+        cur = skip_space_fast(cur, end);
         if (unlikely(cur < end)) goto fail_garbage;
         /* the document is complete for the bytes seen so far, but more input
            is still pending; it may hold trailing content that has to be
@@ -8959,12 +9285,21 @@ static_inline u8 *write_raw(u8 *cur, const u8 *raw, usize raw_len) {
  */
 static_inline u8 *write_str_noesc(u8 *cur, const u8 *str, usize str_len) {
     *cur++ = '"';
+#if YYJSON_HAS_SIMD
+    while (str_len >= YYJSON_SIMD_BYTES) {
+        yyjson_vec_store(cur, yyjson_vec_load(str));
+        cur += YYJSON_SIMD_BYTES;
+        str += YYJSON_SIMD_BYTES;
+        str_len -= YYJSON_SIMD_BYTES;
+    }
+#else
     while (str_len >= 16) {
         byte_copy_16(cur, str);
         cur += 16;
         str += 16;
         str_len -= 16;
     }
+#endif
     while (str_len >= 4) {
         byte_copy_4(cur, str);
         cur += 4;
@@ -9011,6 +9346,39 @@ copy_ascii:
             *cur++ = *src++;
          );
      */
+#if YYJSON_HAS_SIMD
+    /* The SIMD pre-scan only pays off for longer strings; short strings
+       keep the scalar unrolled path below. */
+#define WRITE_SIMD_MIN_LEN 64
+    if (unlikely(end - src >= WRITE_SIMD_MIN_LEN)) {
+        bool esc_slash = (enc_table == enc_table_esc_slash ||
+                          enc_table == enc_table_cpy_slash);
+        /* With UTF-8 validation enabled (the default), bytes >= 0x80 must be
+           inspected so their sequences can be validated, so they are treated
+           as escapable here and handled by the scalar path below. */
+#if YYJSON_DISABLE_UTF8_VALIDATION
+        bool esc_unicode = (enc_table == enc_table_esc ||
+                            enc_table == enc_table_esc_slash);
+#else
+        bool esc_unicode = true;
+#endif
+        while (end - src >= YYJSON_SIMD_BYTES) {
+            yyjson_vec vec = yyjson_vec_load(src);
+            u64 mask = yyjson_vec_scan_str_write(vec, esc_slash, esc_unicode);
+            if (unlikely(mask)) {
+                u32 len = yyjson_mask_first(mask);
+                memcpy(cur, src, len);
+                cur += len;
+                src += len;
+                goto copy_utf8;
+            }
+            yyjson_vec_store(cur, vec);
+            cur += YYJSON_SIMD_BYTES;
+            src += YYJSON_SIMD_BYTES;
+        }
+    }
+#undef WRITE_SIMD_MIN_LEN
+#endif
 #define expr_jump(i) \
     if (unlikely(enc_table[src[i]])) goto stop_char_##i;
 
@@ -9233,22 +9601,19 @@ static_inline u8 *write_bool(u8 *cur, bool val) {
 }
 
 /** Write indent (requires level x 4 bytes buffer).
-    Param spaces should not larger than 4. */
+    Param spaces should not larger than 4.
+
+    Fills the indentation in bulk instead of one 4-byte copy per level. */
 static_inline u8 *write_indent(u8 *cur, usize level, usize spaces, bool tabs) {
-    if (likely(!tabs)) {
-        while (level-- > 0) {
-            byte_copy_4(cur, "    ");
-            cur += spaces;
-        }
-    } else if (level) {
-        while (level > 4) {
-            byte_copy_4(cur, "\t\t\t\t");
-            cur += 4;
-            level -= 4;
-        }
-        byte_copy_4(cur, "\t\t\t\t");
-        cur += level;
-    }
+    static const char spaces_blk[16] = { ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ',
+                                          ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ' };
+    static const char tabs_blk[16]   = { '\t', '\t', '\t', '\t', '\t', '\t', '\t', '\t',
+                                         '\t', '\t', '\t', '\t', '\t', '\t', '\t', '\t' };
+    const char *blk = likely(!tabs) ? spaces_blk : tabs_blk;
+    usize n = tabs ? level : level * spaces;
+    while (n >= 16) { byte_copy_16(cur, blk); cur += 16; n -= 16; }
+    if (n >= 4) { byte_copy_4(cur, blk); cur += 4; n -= 4; }
+    while (n-- > 0) { *cur++ = blk[0]; }
     return cur;
 }
 

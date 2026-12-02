@@ -110,6 +110,21 @@
 /* auto detected in yyjson.c */
 #endif
 
+/* Define as 1 to disable SIMD optimizations at compile-time.
+
+   SIMD is required by default on x86/x64 (SSE2) and ARM (NEON). Disabling it
+   is only intended for differential testing of the scalar reference paths. */
+#ifndef YYJSON_DISABLE_SIMD
+#define YYJSON_DISABLE_SIMD 0
+#endif
+
+/* Define as 1 to allow building the scalar reference paths on a CPU without
+   a supported SIMD extension. Such builds are not supported and are only
+   useful for testing. */
+#ifndef YYJSON_ENABLE_SCALAR_FALLBACK
+#define YYJSON_ENABLE_SCALAR_FALLBACK 0
+#endif
+
 /* Define to an integer to set a depth limit for reading nested arrays/objects.
    0 disables the policy limit. */
 #ifndef YYJSON_READER_DEPTH_LIMIT
