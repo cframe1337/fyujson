@@ -2353,7 +2353,14 @@ static_inline u8 *skip_space_fast(u8 *cur, u8 *eof) {
     /* Fast reject: most skips stop at the first byte (minified JSON). */
     if (likely(!char_is_space(*cur))) return cur;
 #if YYJSON_HAS_SIMD
-    /* SIMD scan pays off for longer runs (indented JSON). */
+    /* Pretty-printed JSON typically has runs of 2-3 spaces between tokens,
+       and the scalar table walk beats a vector load + movemask for those.
+       Entering the vector loop also costs a pointless iteration when the
+       run ends just before the 16-byte boundary, so probe first. */
+    if (likely(!char_is_space(cur[YYJSON_SIMD_BYTES - 1]))) {
+        while (char_is_space(*cur)) cur++;
+        return cur;
+    }
     while (likely(cur <= eof && (usize)(eof - cur) >= YYJSON_SIMD_BYTES)) {
         u64 mask = yyjson_vec_scan_space(yyjson_vec_load(cur));
         if (likely(mask)) return cur + yyjson_mask_first(mask);
