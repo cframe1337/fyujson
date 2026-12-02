@@ -757,17 +757,19 @@ static_inline bool dec_4_read(const u8 *ptr, u32 *val) {
     Returns the position after the run. `padded` must be true only when the
     input buffer is followed by `YYJSON_PADDING_SIZE` zeroed bytes, which
     makes reading a 4-byte word at the tail legal (the zero byte stops the
-    loop). With `padded` false the word scan is skipped and the caller's
-    scalar loop is used instead. */
+    loop). With `padded` false only scalar reads are used: the contract of
+    `yyjson_read_number()` requires a null-terminated `dat` but does not
+    guarantee any bytes past the terminator, so the 4-byte preamble must be
+    skipped there as well. */
 static_inline u8 *skip_digits(u8 *cur, bool padded) {
     u32 four;
-    u8 c0 = cur[0], c1 = cur[1], c2 = cur[2], c3 = cur[3];
-    if (c0 < '0' || c0 > '9') return cur;
-    if (c1 < '0' || c1 > '9') return cur + 1;
-    if (c2 < '0' || c2 > '9') return cur + 2;
-    if (c3 < '0' || c3 > '9') return cur + 3;
-    cur += 4;
     if (padded) {
+        u8 c0 = cur[0], c1 = cur[1], c2 = cur[2], c3 = cur[3];
+        if (c0 < '0' || c0 > '9') return cur;
+        if (c1 < '0' || c1 > '9') return cur + 1;
+        if (c2 < '0' || c2 > '9') return cur + 2;
+        if (c3 < '0' || c3 > '9') return cur + 3;
+        cur += 4;
         for (;;) {
             memcpy(&four, cur, 4);
             if (!dec_4_is_digits(four)) break;
