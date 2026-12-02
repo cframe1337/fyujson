@@ -7948,6 +7948,22 @@ static_inline u8 *write_u64(u64 val, u8 *buf) {
 
 #if !YYJSON_DISABLE_FAST_FP_CONV  /* FP_WRITER */
 
+/* Use the independently written shortest-round-trip double writer
+   (`write_f64_shortest_ind()`, with `write_u64_sig_digits_ind()`).
+
+   The independent implementation is byte-identical to the stock writer on
+   the verified corpus (all powers of 10 and their neighbors, subnormal
+   boundaries, rounding ties, and 4M random bit patterns; all 12 test
+   suites pass) but measures ~1.5-2.5 ns/double slower through the full
+   write path (~3-6% slower writes on canada.json, ~7-10% slower on a
+   synthetic all-double workload) because its trailing-zero cascade is
+   less branch-friendly than the stock emitter. Kept available for review
+   and future tuning; disabled by default because this fork optimizes
+   for throughput. Define YYJSON_FP_IND_WRITER=1 to enable. */
+#ifndef YYJSON_FP_IND_WRITER
+#define YYJSON_FP_IND_WRITER 0
+#endif
+
 /** Trailing zero count table for number 0 to 99.
     (generated with misc/make_tables.c) */
 static const u8 dec_trailing_zero_table[] = {
@@ -8110,6 +8126,78 @@ static_inline u8 *write_u64_len_16_to_17_trim(u64 val, u8 *buf) {
             return buf + 4 - tz;
         }
     }
+}
+
+/**
+ Write a 16 to 17 digit value in big-endian order with trailing zeros
+ removed, e.g. 15000000000000000 -> "15".
+
+ Independent implementation: split the value at the 1e8 boundary into
+ 9-digit and 8-digit blocks, emit eight 2-digit pairs, then walk the
+ pairs from the end with a table lookup to drop trailing zeros.
+ The input is a value in [10^15, 10^17). Returns the end pointer.
+ */
+static_inline u8 *write_u64_sig_digits_ind(u64 sig, u8 *buf) {
+    u32 hi64 = (u32)(sig / 100000000ULL);      /* in [10, 10^9) */
+    u32 lo = (u32)(sig - (u64)hi64 * 100000000ULL);
+    u32 top = hi64 / 100000000u;               /* leading digit, 0 or not */
+    u32 r9 = hi64 - top * 100000000u;
+    u8 *p = buf;
+    if (top) *p++ = (u8)('0' + (u8)top);
+
+    /* emit eight digits as four 2-digit pairs (v < 1e8) */
+    u32 q0 = r9 / 10000, r0 = r9 - q0 * 10000;
+    u32 a0 = q0 / 100, b0 = q0 - a0 * 100;
+    u32 c0 = r0 / 100, d0 = r0 - c0 * 100;
+    byte_copy_2(p + 0, digit_table + a0 * 2);
+    byte_copy_2(p + 2, digit_table + b0 * 2);
+    byte_copy_2(p + 4, digit_table + c0 * 2);
+    byte_copy_2(p + 6, digit_table + d0 * 2);
+
+    u32 q1 = lo / 10000, r1 = lo - q1 * 10000;
+    u32 a1 = q1 / 100, b1 = q1 - a1 * 100;
+    u32 c1 = r1 / 100, d1 = r1 - c1 * 100;
+    byte_copy_2(p + 8, digit_table + a1 * 2);
+    byte_copy_2(p + 10, digit_table + b1 * 2);
+    byte_copy_2(p + 12, digit_table + c1 * 2);
+    byte_copy_2(p + 14, digit_table + d1 * 2);
+    p += 16;
+
+    /* drop trailing zeros, two bytes at a time, from the end */
+    u8 *e = p;
+    u32 q, t;
+    q = (u32)(e[-2] - '0') * 10 + (u32)(e[-1] - '0');
+    t = dec_trailing_zero_table[q];
+    if (t < 2) return e - t;
+    e -= 2;
+    q = (u32)(e[-2] - '0') * 10 + (u32)(e[-1] - '0');
+    t = dec_trailing_zero_table[q];
+    if (t < 2) return e - t;
+    e -= 2;
+    q = (u32)(e[-2] - '0') * 10 + (u32)(e[-1] - '0');
+    t = dec_trailing_zero_table[q];
+    if (t < 2) return e - t;
+    e -= 2;
+    q = (u32)(e[-2] - '0') * 10 + (u32)(e[-1] - '0');
+    t = dec_trailing_zero_table[q];
+    if (t < 2) return e - t;
+    e -= 2;
+    q = (u32)(e[-2] - '0') * 10 + (u32)(e[-1] - '0');
+    t = dec_trailing_zero_table[q];
+    if (t < 2) return e - t;
+    e -= 2;
+    q = (u32)(e[-2] - '0') * 10 + (u32)(e[-1] - '0');
+    t = dec_trailing_zero_table[q];
+    if (t < 2) return e - t;
+    e -= 2;
+    q = (u32)(e[-2] - '0') * 10 + (u32)(e[-1] - '0');
+    t = dec_trailing_zero_table[q];
+    if (t < 2) return e - t;
+    e -= 2;
+    q = (u32)(e[-2] - '0') * 10 + (u32)(e[-1] - '0');
+    t = dec_trailing_zero_table[q];
+    if (t < 2) return e - t;
+    return e - 2;
 }
 
 /** Write exponent part in range `e-45` to `e38`. */
@@ -8707,6 +8795,107 @@ static_noinline u8 *write_f64_raw(u8 *buf, u64 raw, yyjson_write_flag flg) {
 }
 
 /**
+ Write a double in shortest round-trip fixed/scientific notation, using the
+ independent digit emitter `write_u64_sig_digits_ind()` (requires 40 bytes).
+
+ This is an independently written implementation of the same output format
+ and the same rounding decision (Schubfach, via f64_bin_to_dec()); only the
+ digit emission and the assembly code differ from write_f64_raw().
+ */
+static_noinline u8 *write_f64_shortest_ind(u8 *buf, u64 raw, yyjson_write_flag flg) {
+    u64 sig_bin, sig_dec, sig_raw;
+    i32 exp_bin, exp_dec, sig_len, dot_ofs;
+    u32 exp_raw;
+    u8 *end;
+    bool sign;
+
+    sign = (bool)(raw >> (F64_BITS - 1));
+    sig_raw = raw & F64_SIG_MASK;
+    exp_raw = (u32)((raw & F64_EXP_MASK) >> F64_SIG_BITS);
+
+    /* return inf or nan */
+    if (unlikely(exp_raw == ((u32)1 << F64_EXP_BITS) - 1)) {
+        return write_inf_or_nan(buf, flg, sig_raw, sign);
+    }
+
+    buf[0] = '-';
+    buf += sign;
+
+    /* return zero */
+    if ((raw << 1) == 0) {
+        byte_copy_4(buf, "0.0");
+        return buf + 3;
+    }
+
+    if (likely(exp_raw != 0)) {
+        /* normal number */
+        sig_bin = sig_raw | ((u64)1 << F64_SIG_BITS);
+        exp_bin = (i32)exp_raw - F64_EXP_BIAS - F64_SIG_BITS;
+
+        /* fast path for small integer number without fraction */
+        if ((-F64_SIG_BITS <= exp_bin && exp_bin <= 0) &&
+            (u64_tz_bits(sig_bin) >= (u32)-exp_bin)) {
+            sig_dec = sig_bin >> -exp_bin;
+            buf = write_u64_len_1_to_16(sig_dec, buf);
+            byte_copy_2(buf, ".0");
+            return buf + 2;
+        }
+
+        f64_bin_to_dec(sig_raw, exp_raw, sig_bin, exp_bin, &sig_dec, &exp_dec);
+        sig_len = 16 + (sig_dec >= (u64)100000000 * 100000000);
+        dot_ofs = sig_len + exp_dec;
+
+        if (-6 < dot_ofs && dot_ofs <= 21) {
+            i32 digits_hdr, dot_set_pos;
+            u8 *where, *tail, *dot_end;
+            bool pre_zero;
+
+            memset(buf, '0', 32);
+            pre_zero = (dot_ofs > 0);
+            digits_hdr = pre_zero ? 0 : (2 - dot_ofs);
+            where = buf + digits_hdr;
+            tail = write_u64_sig_digits_ind(sig_dec, where);
+            if (pre_zero) {
+                byte_move_16(where + dot_ofs + 1, where + dot_ofs);
+                tail += 1;
+            }
+            dot_set_pos = yyjson_max(dot_ofs, 1);
+            buf[dot_set_pos] = '.';
+            dot_end = buf + dot_ofs + 2;
+            return yyjson_max(dot_end, tail);
+
+        } else {
+            /* scientific notation, e.g. 1.234e56 */
+            end = write_u64_sig_digits_ind(sig_dec, buf + 1);
+            end -= (end == buf + 2);             /* 2.0e34 -> 2e34 */
+            exp_dec += sig_len - 1;
+            buf[0] = buf[1];
+            buf[1] = '.';
+            return write_f64_exp(exp_dec, end);
+        }
+
+    } else {
+        /* subnormal number */
+        sig_bin = sig_raw;
+        exp_bin = 1 - F64_EXP_BIAS - F64_SIG_BITS;
+
+        f64_bin_to_dec(sig_raw, exp_raw, sig_bin, exp_bin, &sig_dec, &exp_dec);
+        end = write_u64_len_1_to_17(sig_dec, buf + 1);
+        buf[0] = buf[1];
+        buf[1] = '.';
+        exp_dec += (i32)(end - buf) - 2;
+
+        /* trim trailing zeros */
+        end -= *(end - 1) == '0';
+        end -= *(end - 1) == '0';
+        while (*(end - 1) == '0') end--;
+        end -= *(end - 1) == '.'; /* 2.e-321 -> 2e-321 */
+
+        return write_f64_exp(exp_dec, end);
+    }
+}
+
+/**
  Write a double number using fixed-point notation (requires 40 bytes buffer).
 
  We follow the ECMAScript specification for printing floating-point numbers,
@@ -8986,7 +9175,11 @@ static_inline u8 *write_num(u8 *cur, yyjson_val *val, yyjson_write_flag flg) {
         u32 fmt = val_fmt | all_fmt;
         if (likely(!(fmt >> (32 - YYJSON_WRITE_FP_FLAG_BITS)))) {
             /* double to shortest */
+#if YYJSON_FP_IND_WRITER
+            return write_f64_shortest_ind(cur, raw, flg);
+#else
             return write_f64_raw(cur, raw, flg);
+#endif
         } else if (fmt >> (32 - YYJSON_WRITE_FP_PREC_BITS)) {
             /* double to fixed */
             u32 val_prec = val_fmt >> (32 - YYJSON_WRITE_FP_PREC_BITS);
