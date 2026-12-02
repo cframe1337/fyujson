@@ -733,6 +733,51 @@ static_inline void byte_move_forward(void *dst, void *src, usize n) {
     if (n >= 2) { byte_move_2(d, s); }
 }
 
+/** All four bytes of `v` are decimal digits.
+
+    A byte is a digit when its high nibble is 3 and `v + 0x06060606` does not
+    carry into the high nibble, so both tests fold into one comparison. */
+#define dec_4_is_digits(v) \
+    ((((v) & 0xF0F0F0F0UL) | ((((v) + 0x06060606UL) & 0xF0F0F0F0UL) >> 4)) == 0x33333333UL)
+
+/** Read four consecutive decimal digits at `ptr` into `val`, little endian.
+    Returns false when any of them is not a digit. */
+static_inline bool dec_4_read(const u8 *ptr, u32 *val) {
+    u32 v = ((u32)ptr[0]) | ((u32)ptr[1] << 8) |
+            ((u32)ptr[2] << 16) | ((u32)ptr[3] << 24);
+    if (!dec_4_is_digits(v)) return false;
+    v &= 0x0F0F0F0FUL;
+    v = (u32)(v * 2561UL) >> 8;
+    *val = (u32)((v & 0x00FF00FFUL) * 6553601UL) >> 16;
+    return true;
+}
+
+/** Skip a run of decimal digits starting at `cur`.
+
+    Returns the position after the run. `padded` must be true only when the
+    input buffer is followed by `YYJSON_PADDING_SIZE` zeroed bytes, which
+    makes reading a 4-byte word at the tail legal (the zero byte stops the
+    loop). With `padded` false the word scan is skipped and the caller's
+    scalar loop is used instead. */
+static_inline u8 *skip_digits(u8 *cur, bool padded) {
+    u32 four;
+    u8 c0 = cur[0], c1 = cur[1], c2 = cur[2], c3 = cur[3];
+    if (c0 < '0' || c0 > '9') return cur;
+    if (c1 < '0' || c1 > '9') return cur + 1;
+    if (c2 < '0' || c2 > '9') return cur + 2;
+    if (c3 < '0' || c3 > '9') return cur + 3;
+    cur += 4;
+    if (padded) {
+        for (;;) {
+            memcpy(&four, cur, 4);
+            if (!dec_4_is_digits(four)) break;
+            cur += 4;
+        }
+    }
+    while (*cur >= '0' && *cur <= '9') cur++;
+    return cur;
+}
+
 /** Same as `memcmp(buf, pat, 2) == 0`. */
 static_inline bool byte_match_2(void *buf, const char *pat) {
 #if !YYJSON_DISABLE_UNALIGNED_MEMORY_ACCESS
@@ -2528,11 +2573,45 @@ static const yyjson_alc YYJSON_DEFAULT_ALC = {
 #else /* YYJSON_FREESTANDING */
 
 /* default libc allocator */
+#if defined(__linux__) && defined(__GLIBC__) && !defined(YYJSON_DISABLE_HUGEPAGES)
+#include <sys/mman.h>
+#include <unistd.h>
+#if defined(MADV_HUGEPAGE)
+#define YYJSON_HUGEPAGE_MIN_BLOCK ((usize)32 << 20)
+
+/** Back a block of >= 32 MiB with transparent huge pages when possible.
+
+    On Linux with glibc, large malloc blocks are mmap'd and madvise here
+    cuts page faults for large documents. Blocks allocated from the heap
+    (mmap disabled or first-fit grow) are left alone: the pages around
+    them may belong to other allocations. */
+static void huge_page_advise(void *ptr, usize size) {
+    long page = sysconf(_SC_PAGESIZE);
+    usize mask, beg, end;
+    if (page <= 0) return;
+    mask = (usize)page - 1;
+    /* glibc places an mmap'd block two words after the start of the mapping */
+    if (((usize)ptr & mask) != 2 * sizeof(usize)) return;
+    beg = (usize)ptr & ~mask;
+    end = ((usize)ptr + size + mask) & ~mask;
+    madvise((void *)beg, end - beg, MADV_HUGEPAGE);
+}
+#endif /* MADV_HUGEPAGE */
+#endif /* __linux__ && __GLIBC__ && !YYJSON_DISABLE_HUGEPAGES */
+
 static void *default_malloc(void *ctx, usize size) {
-    return malloc(size);
+    void *ptr = malloc(size);
+#if defined(YYJSON_HUGEPAGE_MIN_BLOCK)
+    if (ptr && size >= YYJSON_HUGEPAGE_MIN_BLOCK) huge_page_advise(ptr, size);
+#endif
+    return ptr;
 }
 static void *default_realloc(void *ctx, void *ptr, usize old_size, usize size) {
-    return realloc(ptr, size);
+    void *ret = realloc(ptr, size);
+#if defined(YYJSON_HUGEPAGE_MIN_BLOCK)
+    if (ret && size >= YYJSON_HUGEPAGE_MIN_BLOCK) huge_page_advise(ret, size);
+#endif
+    return ret;
 }
 static void default_free(void *ctx, void *ptr) {
     free(ptr);
@@ -3610,7 +3689,7 @@ static_inline bool read_inf_or_nan(u8 **ptr, u8 **pre,
 
 /** Read a JSON number as raw string. */
 static_noinline bool read_num_raw(u8 **ptr, u8 **pre, yyjson_read_flag flg,
-                                  yyjson_val *val, const char **msg) {
+                                  yyjson_val *val, const char **msg, bool padded) {
 #define return_err(_pos, _msg) do { \
     *msg = _msg; *end = _pos; return false; \
 } while (false)
@@ -3659,7 +3738,7 @@ static_noinline bool read_num_raw(u8 **ptr, u8 **pre, yyjson_read_flag flg,
             return_raw();
         }
     } else {
-        while (char_is_digit(*cur)) cur++;
+        cur = skip_digits(cur, padded);
         if (!char_is_fp(*cur)) return_raw();
     }
 
@@ -3674,7 +3753,7 @@ read_double:
                 return_err(cur, "no digit after decimal point");
             }
         }
-        while (char_is_digit(*cur)) cur++;
+        cur = skip_digits(cur, padded);
     }
 
     /* read exponent part */
@@ -3683,7 +3762,7 @@ read_double:
         if (!char_is_digit(*cur)) {
             return_err(cur, "no digit after exponent sign");
         }
-        while (char_is_digit(*cur)) cur++;
+        cur = skip_digits(cur, padded);
     }
 
     return_raw();
@@ -4216,7 +4295,7 @@ static_inline u64 diy_fp_to_ieee_raw(diy_fp fp) {
  3. This function (with inline attribute) may generate a lot of instructions.
  */
 static_inline bool read_num(u8 **ptr, u8 **pre, yyjson_read_flag flg,
-                            yyjson_val *val, const char **msg) {
+                            yyjson_val *val, const char **msg, bool padded) {
 #define return_err(_pos, _msg) do { \
     *msg = _msg; \
     *end = _pos; \
@@ -4271,6 +4350,7 @@ static_inline bool read_num(u8 **ptr, u8 **pre, yyjson_read_flag flg,
     i64 exp_sig = 0; /* temporary exponent number from significant part */
     i64 exp_lit = 0; /* temporary exponent number from exponent literal part */
     u64 num; /* temporary number for reading */
+    u32 num4; /* temporary four-digit number for reading */
     u8 *tmp; /* temporary cursor for reading */
 
     u8 *hdr = *ptr;
@@ -4280,7 +4360,7 @@ static_inline bool read_num(u8 **ptr, u8 **pre, yyjson_read_flag flg,
 
     /* read number as raw string if has `YYJSON_READ_NUMBER_AS_RAW` flag */
     if (has_flg(NUMBER_AS_RAW)) {
-        return read_num_raw(ptr, pre, flg, val, msg);
+        return read_num_raw(ptr, pre, flg, val, msg, padded);
     }
 
     sign = (*hdr == '-');
@@ -4334,7 +4414,7 @@ leading_dot:
             if (unlikely(!char_is_digit(*cur))) {
                 return_err(cur, "no digit after exponent sign");
             }
-            while (char_is_digit(*++cur));
+            cur++; cur = skip_digits(cur, padded);
         }
         return_f64_bin(0);
     }
@@ -4381,9 +4461,16 @@ leading_dot:
 #undef expr_sepr
 
 
+    /* maximum significant digits read one at a time; beyond that, read
+       four digits at a time when the input buffer is padded */
+#define DEC_4_MIN_DIG 8
+
     /* read fraction part */
 #define expr_frac(i) \
     digi_frac_##i: \
+    if ((i) == DEC_4_MIN_DIG && padded && dec_4_read(cur + (i) + 1, &num4)) { \
+        num = (i); goto digi_frac_read; \
+    } \
     if (likely((num = (u64)(cur[i + 1] - (u8)'0')) <= 9)) \
         sig = num + sig * 10; \
     else { goto digi_stop_##i; }
@@ -4402,6 +4489,30 @@ leading_dot:
     goto digi_frac_end;
     repeat_in_1_18(expr_stop)
 #undef expr_stop
+
+
+    /*
+     Read the rest of a long fraction part four digits at a time.
+     Entered with `num4` holding the next four digits, `num` the digit
+     count already in `sig`, and `cur + num + 1` the first of those four.
+
+     Four digits at a time shortens the multiply-add dependency chain and
+     replaces four unpredictable branches with a single test.
+     */
+digi_frac_read:
+    cur += num + 1;
+    do {
+        sig = sig * 10000 + num4;
+        cur += 4;
+        num += 4;
+    } while (num <= U64_SAFE_DIG - 4 && dec_4_read(cur, &num4));
+    while (num < U64_SAFE_DIG && char_is_digit(*cur)) {
+        sig = sig * 10 + (u64)(*cur - '0');
+        cur++;
+        num++;
+    }
+    if (likely(!char_is_digit(*cur))) goto digi_frac_end;
+    goto digi_frac_more;
 
 
     /* read more digits in integral part */
@@ -4444,7 +4555,7 @@ digi_intg_more:
 digi_frac_more:
     sig_cut = cur; /* too large to fit in u64, excess digits need to be cut */
     sig += (*cur >= '5'); /* round */
-    while (char_is_digit(*++cur));
+    cur++; cur = skip_digits(cur, padded);
     if (!dot_pos) {
         if (!char_is_fp(*cur) && has_flg(BIGNUM_AS_RAW)) {
             return_raw(); /* it's a large integer */
@@ -4846,7 +4957,7 @@ digi_finish:
  This function use libc's strtod() to read floating-point number.
  */
 static_inline bool read_num(u8 **ptr, u8 **pre, yyjson_read_flag flg,
-                            yyjson_val *val, const char **msg) {
+                            yyjson_val *val, const char **msg, bool padded) {
 #define return_err(_pos, _msg) do { \
     *msg = _msg; \
     *end = _pos; \
@@ -4900,7 +5011,7 @@ static_inline bool read_num(u8 **ptr, u8 **pre, yyjson_read_flag flg,
 
     /* read number as raw string if has `YYJSON_READ_NUMBER_AS_RAW` flag */
     if (has_flg(NUMBER_AS_RAW)) {
-        return read_num_raw(ptr, pre, flg, val, msg);
+        return read_num_raw(ptr, pre, flg, val, msg, padded);
     }
 
     sign = (*hdr == '-');
@@ -5729,7 +5840,7 @@ static_noinline yyjson_doc *read_root_single(u8 *hdr, u8 *cur, u8 *eof,
     val = val_hdr + hdr_len;
 
     if (char_is_num(*cur)) {
-        if (likely(read_num(&cur, pre, flg, val, &msg))) goto doc_end;
+        if (likely(read_num(&cur, pre, flg, val, &msg, true))) goto doc_end;
         goto fail_number;
     }
     if (*cur == '"') {
@@ -5911,7 +6022,7 @@ arr_val_begin:
     if (char_is_num(*cur)) {
         val_incr();
         ctn_len++;
-        if (likely(read_num(&cur, pre, flg, val, &msg))) goto arr_val_end;
+        if (likely(read_num(&cur, pre, flg, val, &msg, true))) goto arr_val_end;
         goto fail_number;
     }
     if (*cur == '"') {
@@ -6091,7 +6202,7 @@ obj_val_begin:
     if (char_is_num(*cur)) {
         val++;
         ctn_len++;
-        if (likely(read_num(&cur, pre, flg, val, &msg))) goto obj_val_end;
+        if (likely(read_num(&cur, pre, flg, val, &msg, true))) goto obj_val_end;
         goto fail_number;
     }
     if (*cur == '{') {
@@ -6355,7 +6466,7 @@ arr_val_begin:
     if (char_is_num(*cur)) {
         val_incr();
         ctn_len++;
-        if (likely(read_num(&cur, pre, flg, val, &msg))) goto arr_val_end;
+        if (likely(read_num(&cur, pre, flg, val, &msg, true))) goto arr_val_end;
         goto fail_number;
     }
     if (*cur == '"') {
@@ -6557,7 +6668,7 @@ obj_val_begin:
     if (char_is_num(*cur)) {
         val++;
         ctn_len++;
-        if (likely(read_num(&cur, pre, flg, val, &msg))) goto obj_val_end;
+        if (likely(read_num(&cur, pre, flg, val, &msg, true))) goto obj_val_end;
         goto fail_number;
     }
     if (*cur == '{') {
@@ -6974,7 +7085,7 @@ const char *yyjson_read_number(const char *dat,
 #endif
 
 #if YYJSON_DISABLE_FAST_FP_CONV
-    if (!read_num(&cur, pre, flg, val, &msg)) {
+    if (!read_num(&cur, pre, flg, val, &msg, true)) {
         if (hdr != buf) alc->free(alc->ctx, hdr);
         return_err(cur, INVALID_NUMBER, msg);
     }
@@ -6982,7 +7093,7 @@ const char *yyjson_read_number(const char *dat,
     if (yyjson_is_raw(val)) val->uni.str = dat;
     return dat + (cur - hdr);
 #else
-    if (!read_num(&cur, pre, flg, val, &msg)) {
+    if (!read_num(&cur, pre, flg, val, &msg, false)) {
         return_err(cur, INVALID_NUMBER, msg);
     }
     return (const char *)cur;
@@ -7274,7 +7385,7 @@ doc_begin:
         goto arr_val_begin;
     }
     if (char_is_num(*cur)) {
-        if (likely(read_num(&cur, pre, flg, val, &msg))) {
+        if (likely(read_num(&cur, pre, flg, val, &msg, true))) {
             /* a root number may continue with more digits in a later chunk */
             if (unlikely(len < state->buf_len)) check_maybe_truncated_number();
             goto doc_end;
@@ -7342,7 +7453,7 @@ arr_val_continue:
     if (char_is_num(*cur)) {
         val_incr();
         ctn_len++;
-        if (likely(read_num(&cur, pre, flg, val, &msg))) goto arr_val_maybe_end;
+        if (likely(read_num(&cur, pre, flg, val, &msg, true))) goto arr_val_maybe_end;
         goto fail_number;
     }
     if (*cur == '"') {
@@ -7489,7 +7600,7 @@ obj_val_continue:
     if (char_is_num(*cur)) {
         val++;
         ctn_len++;
-        if (likely(read_num(&cur, pre, flg, val, &msg))) goto obj_val_maybe_end;
+        if (likely(read_num(&cur, pre, flg, val, &msg, true))) goto obj_val_maybe_end;
         goto fail_number;
     }
     if (*cur == '{') {
