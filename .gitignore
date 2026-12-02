@@ -1,4 +1,4 @@
-# CMake
+# fyujson (experimental fork) - build outputs
 /build
 CMakeLists.txt.user
 CMakeCache.txt
@@ -11,89 +11,61 @@ install_manifest.txt
 compile_commands.json
 CTestTestfile.cmake
 _deps
+Doxyfile
+/doxygen
 
 # GCC coverage testing tool files
 *.gcno
 *.gcda
 *.gcov
 
-# VSCode
+# Editors / IDE
 .vscode/*
 !.vscode/settings.json
 !.vscode/tasks.json
 !.vscode/launch.json
 !.vscode/extensions.json
 .cache
-
-# JetBrains
 .idea
-
-# CLion
 cmake-build-*/
-
-# Xcode
-/xcode
-.build/
+xcode/
 xcuserdata/
-*.xcscmblueprint
-*.xccheckout
 DerivedData/
 *.moved-aside
 *.pbxuser
 !default.pbxuser
-*.mode1v3
+!.mode1v3
 !default.mode1v3
-*.mode2v3
-!default.mode2v3
 *.perspectivev3
 !default.perspectivev3
 *.hmap
 *.ipa
-*.dSYM.zip
 *.dSYM
-Carthage/Build/
-fastlane/report.xml
-fastlane/Preview.html
-fastlane/screenshots/**/*.png
-fastlane/test_output
-iOSInjectionProject/
+*.dSYM.zip
 
 # Prerequisites
 *.d
-
-# Object files
 *.o
 *.ko
 *.obj
 *.elf
-
-# Linker output
 *.ilk
 *.map
 *.exp
-
-# Libraries
 *.lib
 *.a
 *.la
 *.lo
-
-# Shared objects (inc. Windows DLLs)
 *.dll
 *.so
 *.so.*
 *.dylib
-
-# Executables
 *.exe
 *.out
 *.app
 *.i*86
 *.x86_64
 *.hex
-
-# Debug files
-*.dSYM/
 *.su
 *.idb
 *.pdb

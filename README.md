@@ -1,11 +1,11 @@
 
 # Introduction
 
-[![Build](https://img.shields.io/github/actions/workflow/status/ibireme/yyjson/checks.yml?branch=master&style=flat-square)](https://github.com/ibireme/yyjson/actions/workflows/checks.yml)
-[![Codecov](https://img.shields.io/codecov/c/github/ibireme/yyjson/master?style=flat-square)](https://codecov.io/gh/ibireme/yyjson)
-[![License](https://img.shields.io/github/license/ibireme/yyjson?color=blue&style=flat-square)](https://github.com/ibireme/yyjson/blob/master/LICENSE)
-[![Version](https://img.shields.io/github/v/release/ibireme/yyjson?color=orange&style=flat-square)](https://github.com/ibireme/yyjson/releases)
-[![Packaging status](https://img.shields.io/repology/repositories/yyjson.svg?style=flat-square)](https://repology.org/project/yyjson/versions)
+[![Build](https://img.shields.io/github/actions/workflow/status/cframe1337/fyujson/checks.yml?branch=master&style=flat-square)](https://github.com/cframe1337/fyujson/actions/workflows/checks.yml)
+[![License](https://img.shields.io/github/license/cframe1337/fyujson?color=blue&style=flat-square)](https://github.com/cframe1337/fyujson/blob/master/LICENSE)
+
+> **Experimental fork.** Not a distribution: no upstream PRs, no release
+> packaging (SwiftPM/pkg-config/install), no committed Doxygen site.
 
 A high performance JSON library written in ANSI C.
 
@@ -195,17 +195,10 @@ yyjson_mut_doc_free(doc);
 ```
 
 # Documentation
-The latest (unreleased) documentation can be accessed in the [doc](https://github.com/ibireme/yyjson/tree/master/doc) directory.
-The pre-generated Doxygen HTML for the release version can be viewed here:
-* [Home Page](https://ibireme.github.io/yyjson/doc/doxygen/html/)
-    * [Build and test](https://ibireme.github.io/yyjson/doc/doxygen/html/building-and-testing.html)
-    * [API and sample code](https://ibireme.github.io/yyjson/doc/doxygen/html/api.html)
-    * [Data structure](https://ibireme.github.io/yyjson/doc/doxygen/html/data-structures.html)
-    * [Changelog](https://ibireme.github.io/yyjson/doc/doxygen/html/changelog.html)
-
-# Packaging status
-
-[![Packaging status](https://repology.org/badge/vertical-allrepos/yyjson.svg?columns=3)](https://repology.org/project/yyjson/versions)
+This fork is an experiment, not a distribution: documentation lives in the
+[doc](doc) directory as Markdown, and the Doxygen HTML site is built locally
+(`cmake .. -DYYJSON_BUILD_DOC=ON`) instead of being committed. Upstream's
+documentation is at https://ibireme.github.io/yyjson/doc/doxygen/html/.
 
 # Built With yyjson
 

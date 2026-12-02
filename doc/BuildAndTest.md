@@ -1,7 +1,8 @@
 Building and testing {#building-and-testing}
 ==============
 
-There are several ways to integrate this library into your project: source code, package manager, and CMake.
+This fork is built from source or with CMake (no SwiftPM/packaging/install
+targets, see `CHANGELOG.md`).
 
 
 # Source code
@@ -11,24 +12,6 @@ The library is tested in [GitHub CI](https://github.com/ibireme/yyjson/actions) 
 
 All features are enabled by default, but you can disable some of them with compile-time options. For example, you can disable the JSON writer to reduce binary size when serialization is not needed, or disable comment support to improve parsing performance. See `Compile-time Options` for details.
 
-
-# Package manager
-
-You can use some popular package managers like `vcpkg`, `conan`, and `xmake` to download and install yyjson. The yyjson package in these package managers is kept up to date by community contributors. If the version is out of date, please create an issue or pull request on their repository.
-
-## Use vcpkg
-
-You can build and install yyjson using [vcpkg](https://github.com/Microsoft/vcpkg/) dependency manager:
-
-```shell
-git clone https://github.com/Microsoft/vcpkg.git
-cd vcpkg
-./bootstrap-vcpkg.sh  # ./bootstrap-vcpkg.bat for PowerShell
-./vcpkg integrate install
-./vcpkg install yyjson
-```
-
-If the version is out of date, please [create an issue or pull request](https://github.com/Microsoft/vcpkg) on the vcpkg repository.
 
 # CMake
 
@@ -132,14 +115,8 @@ cmake .. -G "Visual Studio 16 2019" -A x64
 cmake .. -G "Visual Studio 16 2019" -A Win32
 cmake .. -G "Visual Studio 15 2017 Win64"
 
-# Xcode for macOS:
+# Xcode for macOS (library only, no XCTest harness in this fork):
 cmake .. -G Xcode
-
-# Xcode for iOS:
-cmake .. -G Xcode -DCMAKE_SYSTEM_NAME=iOS
-
-# Xcode with XCTest
-cmake .. -G Xcode -DYYJSON_BUILD_TESTS=ON
 ```
 
 ## Use CMake to generate documentation
@@ -156,10 +133,8 @@ cmake .. -DYYJSON_BUILD_DOC=ON
 cmake --build .
 ```
 
-The generated HTML files will be located in `build/doxygen/html`.
-
-You can also browse the pre-generated documentation online:
-https://ibireme.github.io/yyjson/doc/doxygen/html/
+The generated HTML files will be located in `build/doxygen/html` (not
+committed to this repository).
 
 
 ## Testing With CMake and CTest

@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 
 ## Unreleased (fyujson fork performance work)
+#### Removed (fork is an experiment, not a distribution)
+- SwiftPM packaging (`Package.swift`, `Package@swift-5.swift`), the iOS/macOS
+  XCTest harness (`test/xctest/`) and the Xcode branches of `CMakeLists.txt`
+  (plus `cmake/XcodeProperty.cmake`).
+- CMake install/export targets, `YYJSON_INSTALL`, and `yyjson.pc.in`
+  (pkg-config) - nothing is installed from this fork.
+- The committed Doxygen HTML site (`doc/doxygen/html`, 160 generated files);
+  `-DYYJSON_BUILD_DOC=ON` still builds it locally from `Doxyfile.in`.
+- Upstream platform CI: macOS, FreeBSD, Windows (MSVC/VC6/MinGW/Cygwin/Open
+  Watcom), gcc 2.95/4.x/5, tinycc and the codecov upload job. What remains is
+  Linux clang/gcc, musl, freestanding, wasm/emscripten, the arch matrix
+  (SSE2/AVX2/NEON + scalar-fallback targets), sanitizer, valgrind, flag
+  matrix and the libFuzzer job.
+- README packaging badges / package-manager docs that only applied to the
+  upstream distribution.
+
 #### Added
 - Add raw SIMD (SSE2/AVX2 on x86, NEON on ARM/ARM64) fast paths for string
   scanning and unescaping, vectorized whitespace skipping, and 16/32-byte
