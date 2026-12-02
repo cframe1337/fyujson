@@ -12,9 +12,25 @@ directory closes the gap by running the fork **on real ARM hardware**.
    - string escapes, raw UTF-8 (incl. 4-byte sequences), nested containers
      round-trip byte-identically
    - prints `SELFTEST: PASS 200017/200017 checks` on success
-2. **BENCH** — parses/serializes a synthetic ~1.24 MB document in memory
-   (no input file needed) and prints e.g.
-   `bench: read=812.3 MB/s write=902.1 MB/s (best of 5)`
+2. **BENCH** — parses/serializes six synthetic documents in memory (no input
+   file needed), one per access pattern, so the SIMD paths can be judged
+   individually instead of averaged into one number:
+
+   | case | what it stresses |
+   |---|---|
+   | `mixed`      | numbers + short strings, minified (typical API payload) |
+   | `whitespace` | the same data pretty-printed (whitespace skipping) |
+   | `longstr`    | 200-byte ASCII strings (string scanning / bulk copy) |
+   | `escapes`    | strings dense with `\"` `\\` `\n` `\t` `\u0001` (unescaping) |
+   | `unicode`    | multi-byte UTF-8 strings (validation + copy) |
+   | `numbers`    | arrays of doubles (number reader + FP writer) |
+
+   Output is one `case <name>: <size> read=X write=Y MB/s` row each, then a
+   `TOTAL` row. Write timings reuse one output buffer through a small arena
+   allocator, so they measure the writer rather than `malloc`.
+
+   Run the NEON build and the `_scalar` build back to back; the interesting
+   number is the ratio per row, not the absolute MB/s.
 
 ## Option A — prebuilt binaries (no toolchain needed)
 
@@ -68,10 +84,38 @@ Please run both builds (NEON and scalar) and send along:
   if any, is a bug — please include it verbatim)
 - device model / SoC and OS (e.g. Snapdragon 778G, Android 14, Termux)
 
-Reference numbers on an x86-64 server class machine (SSE2) are roughly
-`read=1500+ MB/s write=1400+ MB/s`; mobile CPUs are expectedly slower, but
-the NEON build should be measurably faster than the scalar build on
-string-heavy JSON, and SELFTEST must pass with 200017/200017 checks.
+SELFTEST must pass with 200017/200017 checks (the exact total depends on the
+case list). On the NEON vs scalar comparison, what the fork measured on x86
+(SSE2 vs scalar, interleaved medians) is a useful expectation:
+
+| case | read | write |
+|---|---|---|
+| longstr | **1.8x** | 1.05x |
+| whitespace | 1.03x | 1.01x |
+| unicode | 0.98x | **1.11x** |
+| escapes | 0.94x | **1.07x** |
+| mixed / numbers | ~1.0x | ~1.0x |
+
+i.e. the vector scanners pay off on *long* unbroken ASCII runs and on
+escape/UTF-8 dense strings written out; short-segment workloads sit at
+parity, and a single averaged number would hide that.
+
+## Results from real hardware
+
+Reported so far (aarch64 SELFTEST passes on both, 200017/200017):
+
+| device | CPU | build | read | write |
+|---|---|---|---|---|
+| Vontar H618 (Armbian 6.17, trixie) | sun50i-h616 4x1.32 GHz | NEON | 53.9 | 90.5 |
+| Vontar H618 | sun50i-h616 4x1.32 GHz | scalar | 54.7 | 91.2 |
+| Samsung SM-A356E (Android 16) | Exynos 1380 4p+4e @2.4 GHz | NEON aarch64 | 441.8 | 750.4 |
+| Samsung SM-A356E | Exynos 1380 | scalar aarch64 | 456.9 | 748.3 |
+| Samsung SM-A356E | Exynos 1380 | NEON armv7 | 267.7 | 464.7 |
+| Samsung SM-A356E | Exynos 1380 | scalar armv7 | 285.4 | 459.0 |
+
+These are from the earlier single-document version of this bench, whose
+payload is dominated by short strings and numbers - the regime where SIMD is
+at parity by design. Use the per-case output to see the long-run cases.
 
 Note: the four prebuilt binaries are committed to this branch (1.3 MB total,
 static musl, stripped) so they can be copied straight to a phone without a
