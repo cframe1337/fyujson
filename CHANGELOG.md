@@ -21,6 +21,11 @@ All notable changes to this project will be documented in this file.
   code ever adopted; independent emission measured slower).
 
 #### Changed
+- Double/float digit emitters (`write_u64_len_16_to_17_trim()`,
+  `write_u32_len_7_to_9_trim()`) load the trailing-zero lookup table lazily
+  (one lookup on the common path), and the fixed-notation writer skips a
+  no-op 16-byte self-move when the decimal point precedes the first digit;
+  canada.json stringify is ~4% faster. Byte-identical output.
 - yyjson requires SSE2 (x86) or NEON (ARM) at build time; the scalar
   reference remains under `YYJSON_DISABLE_SIMD=1` + `YYJSON_ENABLE_SCALAR_FALLBACK=1`.
 - Use a static 256-space buffer in `write_indent()` for bulk copy

@@ -8012,7 +8012,6 @@ static_inline u8 *write_u64_len_1_to_17(u64 val, u8 *buf) {
  */
 static_inline u8 *write_u32_len_7_to_9_trim(u32 val, u8 *buf) {
     bool lz;
-    u32 tz, tz1, tz2;
 
     u32 abbcc = val / 10000;                        /* (abbccddee / 10000) */
     u32 ddee = val - abbcc * 10000;                 /* (abbccddee % 10000) */
@@ -8034,17 +8033,13 @@ static_inline u8 *write_u32_len_7_to_9_trim(u32 val, u8 *buf) {
         u32 ee = ddee - dd * 100;                   /* (ddee % 100) */
         byte_copy_2(buf + 4, digit_table + dd * 2);
         byte_copy_2(buf + 6, digit_table + ee * 2);
-        tz1 = dec_trailing_zero_table[dd];
-        tz2 = dec_trailing_zero_table[ee];
-        tz = ee ? tz2 : (tz1 + 2);
-        buf += 8 - tz;
-        return buf;
+        if (likely(ee)) return buf + 8 - dec_trailing_zero_table[ee];
+        /* ee == 0 implies dd != 0 (ddee != 0 here) */
+        return buf + 6 - dec_trailing_zero_table[dd];
     } else {
-        tz1 = dec_trailing_zero_table[bb];
-        tz2 = dec_trailing_zero_table[cc];
-        tz = cc ? tz2 : (tz1 + tz2);
-        buf += 4 - tz;
-        return buf;
+        if (likely(cc)) return buf + 4 - dec_trailing_zero_table[cc];
+        /* cc == 0: tz(bb) + 2 since tz(00) == 2 */
+        return buf + 2 - dec_trailing_zero_table[bb];
     }
 }
 
@@ -8054,7 +8049,6 @@ static_inline u8 *write_u32_len_7_to_9_trim(u32 val, u8 *buf) {
  For example, input 1234567890123000, output "1234567890123".
  */
 static_inline u8 *write_u64_len_16_to_17_trim(u64 val, u8 *buf) {
-    u32 tz, tz1, tz2;
 
     u32 abbccddee = (u32)(val / 100000000);
     u32 ffgghhii = (u32)(val - (u64)abbccddee * 100000000);
@@ -8085,15 +8079,13 @@ static_inline u8 *write_u64_len_16_to_17_trim(u64 val, u8 *buf) {
             u32 ii = hhii - hh * 100;               /* (ccdd % 100) */
             byte_copy_2(buf + 12, digit_table + hh * 2);
             byte_copy_2(buf + 14, digit_table + ii * 2);
-            tz1 = dec_trailing_zero_table[hh];
-            tz2 = dec_trailing_zero_table[ii];
-            tz = ii ? tz2 : (tz1 + 2);
-            return buf + 16 - tz;
+            if (likely(ii)) return buf + 16 - dec_trailing_zero_table[ii];
+            /* ii == 0 implies hh != 0 (hhii != 0 here) */
+            return buf + 14 - dec_trailing_zero_table[hh];
         } else {
-            tz1 = dec_trailing_zero_table[ff];
-            tz2 = dec_trailing_zero_table[gg];
-            tz = gg ? tz2 : (tz1 + 2);
-            return buf + 12 - tz;
+            if (likely(gg)) return buf + 12 - dec_trailing_zero_table[gg];
+            /* gg == 0 implies ff != 0 (ffgghhii != 0 here) */
+            return buf + 10 - dec_trailing_zero_table[ff];
         }
     } else {
         if (ddee) {
@@ -8101,15 +8093,13 @@ static_inline u8 *write_u64_len_16_to_17_trim(u64 val, u8 *buf) {
             u32 ee = ddee - dd * 100;               /* (ddee % 100) */
             byte_copy_2(buf + 4, digit_table + dd * 2);
             byte_copy_2(buf + 6, digit_table + ee * 2);
-            tz1 = dec_trailing_zero_table[dd];
-            tz2 = dec_trailing_zero_table[ee];
-            tz = ee ? tz2 : (tz1 + 2);
-            return buf + 8 - tz;
+            if (likely(ee)) return buf + 8 - dec_trailing_zero_table[ee];
+            /* ee == 0 implies dd != 0 (ddee != 0 here) */
+            return buf + 6 - dec_trailing_zero_table[dd];
         } else {
-            tz1 = dec_trailing_zero_table[bb];
-            tz2 = dec_trailing_zero_table[cc];
-            tz = cc ? tz2 : (tz1 + tz2);
-            return buf + 4 - tz;
+            if (likely(cc)) return buf + 4 - dec_trailing_zero_table[cc];
+            /* cc == 0: tz(bb) + 2 since tz(00) == 2 */
+            return buf + 2 - dec_trailing_zero_table[bb];
         }
     }
 }
@@ -8663,8 +8653,10 @@ static_noinline u8 *write_f64_raw(u8 *buf, u64 raw, yyjson_write_flag flg) {
             /* separate these digits to leave a space for dot */
             num_sep_pos = no_pre_zero ? dot_ofs : 0;
             num_sep = num_hdr + num_sep_pos;
-            byte_move_16(num_sep + no_pre_zero, num_sep);
-            num_end += no_pre_zero;
+            if (no_pre_zero) {
+                byte_move_16(num_sep + 1, num_sep);
+                num_end += 1;
+            }
 
             /* write the dot */
             dot_set_pos = yyjson_max(dot_ofs, 1);
