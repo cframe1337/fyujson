@@ -76,6 +76,3 @@ DerivedData/
 .Trashes
 Thumbs.db
 
-# fyujson ARM on-device bench: reproducible static binaries, not for git
-misc/arm_bench/fyujson_arm64_bench*
-misc/arm_bench/fyujson_armv7_bench*

@@ -73,6 +73,22 @@ Reference numbers on an x86-64 server class machine (SSE2) are roughly
 the NEON build should be measurably faster than the scalar build on
 string-heavy JSON, and SELFTEST must pass with 200017/200017 checks.
 
-Note: the prebuilt binaries are not committed to git; they are reproducible
-from the source in this directory with the commands above, or with a
-cross-compiler such as zig targets `aarch64-linux-musl` / `arm-linux-musleabihf`.
+Note: the four prebuilt binaries are committed to this branch (1.3 MB total,
+static musl, stripped) so they can be copied straight to a phone without a
+toolchain. They are reproducible from the source in this directory with the
+commands above, or with a cross-compiler such as zig targets
+`aarch64-linux-musl` / `arm-linux-musleabihf`:
+
+```shell
+ZIG=zig
+$ZIG cc -target aarch64-linux-musl -O3 -DNDEBUG -static -s -I../../src \
+    fyujson_arm_bench.c ../../src/yyjson.c -o fyujson_arm64_bench -lm
+$ZIG cc -target aarch64-linux-musl -O3 -DNDEBUG -static -s -I../../src \
+    -DYYJSON_DISABLE_SIMD=1 -DYYJSON_ENABLE_SCALAR_FALLBACK=1 \
+    fyujson_arm_bench.c ../../src/yyjson.c -o fyujson_arm64_bench_scalar -lm
+$ZIG cc -target arm-linux-musleabihf -mcpu=cortex_a15 -O3 -DNDEBUG -static -s \
+    -I../../src fyujson_arm_bench.c ../../src/yyjson.c -o fyujson_armv7_bench -lm
+$ZIG cc -target arm-linux-musleabihf -mcpu=cortex_a15 -O3 -DNDEBUG -static -s \
+    -I../../src -DYYJSON_DISABLE_SIMD=1 -DYYJSON_ENABLE_SCALAR_FALLBACK=1 \
+    fyujson_arm_bench.c ../../src/yyjson.c -o fyujson_armv7_bench_scalar -lm
+```
