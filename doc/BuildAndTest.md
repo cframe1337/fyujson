@@ -231,6 +231,13 @@ cmake --build .
 ```
 
 
+# SIMD Fast Paths
+fyujson uses SSE2 on x86/x64 (32-byte AVX2 vectors when the compiler targets AVX2, e.g. `-march=native`) and NEON on ARM for its hot paths (string scanning, unescaping, whitespace skipping, bulk moves). There is no runtime CPU dispatch; the instruction set is chosen at compile time.
+
+No configuration is needed for the common case. If a target lacks a supported SIMD extension, the build fails with an error instead of silently producing a slow library; define `YYJSON_ENABLE_SCALAR_FALLBACK=1` to build the unsupported scalar reference paths (intended for differential testing), or `YYJSON_DISABLE_SIMD=1` to force the scalar paths on a supported target.
+
+yyjson on unaligned memory is fine on all supported configurations.
+
 # Compile-time Options
 This library provides some compile-time options that can be defined as 1 to disable specific features during compilation.
 For example, to disable the JSON writer:
@@ -306,6 +313,21 @@ Note: If this flag is enabled while passing illegal UTF-8 strings, the following
 - Escaped characters may be ignored when parsing JSON strings.
 - Ending quotes may be ignored when parsing JSON strings, causing the string to merge with the next value.
 - When serializing with `yyjson_mut_val`, the string's end may be accessed out of bounds, potentially causing a segmentation fault.
+
+## YYJSON_DISABLE_SIMD
+Define as 1 to force the scalar reference paths even on CPUs with SSE2 or NEON.
+Intended for differential testing against the SIMD paths.<br/>
+
+## YYJSON_ENABLE_SCALAR_FALLBACK
+Define as 1 to allow building on a CPU without a supported SIMD extension.
+The resulting build is not supported and is only useful for testing.<br/>
+
+## YYJSON_DISABLE_HUGEPAGES
+On Linux with glibc, blocks of at least 32 MiB allocated by the default allocator are backed with transparent huge pages via `madvise(MADV_HUGEPAGE)`. Define as 1 to disable this. This is a fork-specific option; shrinking binary size is unaffected.<br/>
+Large documents (>= 32 MiB) parse roughly 50% faster on THP-enabled systems.<br/>
+
+## YYJSON_FP_IND_WRITER
+Define as 1 to use an independently written shortest-round-trip double writer (`write_f64_shortest_ind()`), byte-identical to the stock writer on the verified corpus (all tests and 4M random doubles) but measurably slower (~3-6% on canada.json writes). Disabled by default; intended for review and future tuning. This is a fork-specific option.<br/>
 
 ## YYJSON_FREESTANDING
 Define as 1 to build yyjson without libc (`stdlib.h`, `string.h`, `math.h`, and `stdio.h`).
