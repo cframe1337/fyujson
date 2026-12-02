@@ -3,6 +3,30 @@ All notable changes to this project will be documented in this file.
 
 
 
+## Unreleased (fyujson fork performance work)
+#### Added
+- Add raw SIMD (SSE2/AVX2 on x86, NEON on ARM/ARM64) fast paths for string
+  scanning and unescaping, vectorized whitespace skipping, and 16/32-byte
+  bulk move on write; NEON is translation-verified via SIMDe on x86.
+- Add SWAR decimal-digit skipping (`skip_digits`) and a 4-digit fraction
+  read in the fast-FP number reader for inputs with 8+ fraction digits.
+- Add `madvise(MADV_HUGEPAGE)` backing for >=32 MiB blocks in the default
+  libc allocator on Linux+glibc (`YYJSON_DISABLE_HUGEPAGES=1` to disable).
+- Add `write_u64_sig_digits_ind()` / `write_f64_shortest_ind()`, an
+  independently written shortest-round-trip double writer, byte-identical
+  to the stock writer on the verified corpus but slower in practice;
+  selectable via `YYJSON_FP_IND_WRITER=1` (disabled by default).
+
+#### Changed
+- yyjson requires SSE2 (x86) or NEON (ARM) at build time; the scalar
+  reference remains under `YYJSON_DISABLE_SIMD=1` + `YYJSON_ENABLE_SCALAR_FALLBACK=1`.
+- Use a static 256-space buffer in `write_indent()` for bulk copy
+  (ibireme/yyjson#267).
+- Default allocator on Linux+glibc issues `madvise` for large blocks:
+  large documents (>=32 MiB) parse ~50% faster on THP-enabled systems.
+
+
+
 ## 0.13.0 (2026-09-08)
 #### Added
 - Add a set of `write_buf()` functions for writing JSON to a buffer without allocation.
