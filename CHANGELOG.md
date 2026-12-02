@@ -12,12 +12,13 @@ All notable changes to this project will be documented in this file.
   read in the fast-FP number reader for inputs with 8+ fraction digits.
 - Add `madvise(MADV_HUGEPAGE)` backing for >=32 MiB blocks in the default
   libc allocator on Linux+glibc (`YYJSON_DISABLE_HUGEPAGES=1` to disable).
-- Add `write_u64_sig_digits_ind()` / `write_f64_shortest_ind()`, an
-  independently written shortest-round-trip double writer, byte-identical
-  to the stock writer on the verified corpus but slower in practice;
-  selectable via `YYJSON_FP_IND_WRITER=1` (disabled by default).
-  Roughly 1.5-2.5 ns/double slower on a synthetic all-double workload;
-  within noise on string-dominated files.
+- The independently written shortest-round-trip double writer
+  (`YYJSON_FP_IND_WRITER`, introduced and rejected in this fork's early
+  history) was removed: byte-identical output, but ~1.5-2.5 ns/double
+  slower on a synthetic all-double workload (noise-level on real files).
+  The stock Schubfach writer remains; a full clean-room reimplementation
+  was assessed and declined as not required (MIT-clean tree, no Apache-2.0
+  code ever adopted; independent emission measured slower).
 
 #### Changed
 - yyjson requires SSE2 (x86) or NEON (ARM) at build time; the scalar

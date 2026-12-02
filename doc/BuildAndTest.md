@@ -326,9 +326,6 @@ The resulting build is not supported and is only useful for testing.<br/>
 On Linux with glibc, blocks of at least 32 MiB allocated by the default allocator are backed with transparent huge pages via `madvise(MADV_HUGEPAGE)`. Define as 1 to disable this. This is a fork-specific option; shrinking binary size is unaffected.<br/>
 Large documents (>= 32 MiB) parse roughly 50% faster on THP-enabled systems.<br/>
 
-## YYJSON_FP_IND_WRITER
-Define as 1 to use an independently written shortest-round-trip double writer (`write_f64_shortest_ind()`), byte-identical to the stock writer on the verified corpus (all tests and 4M random doubles) but roughly 1.5-2.5 ns/double slower on a synthetic all-double workload (~7-10%); on real files dominated by strings (e.g. canada.json writes) the difference is within measurement noise. Disabled by default; intended for review and future tuning. This is a fork-specific option.<br/>
-
 ## YYJSON_FREESTANDING
 Define as 1 to build yyjson without libc (`stdlib.h`, `string.h`, `math.h`, and `stdio.h`).
 

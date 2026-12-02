@@ -28,8 +28,26 @@ jobs:
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
+      # fyujson requires SSE2 (x86) or NEON (ARM) for its fast paths.
+      # On architectures without a wired-up SIMD path, CI builds the
+      # unsupported scalar reference (YYJSON_ENABLE_SCALAR_FALLBACK=1),
+      # which keeps it under test there.
       matrix:
-        plat: [386, arm/v5, arm/v7, arm64, ppc64le, s390x, riscv64]
+        include:
+          - plat: 386
+            cflags: ''
+          - plat: arm/v5
+            cflags: '-DYYJSON_ENABLE_SCALAR_FALLBACK=1'
+          - plat: arm/v7
+            cflags: '-DYYJSON_ENABLE_SCALAR_FALLBACK=1'
+          - plat: arm64
+            cflags: ''
+          - plat: ppc64le
+            cflags: '-DYYJSON_ENABLE_SCALAR_FALLBACK=1'
+          - plat: s390x
+            cflags: '-DYYJSON_ENABLE_SCALAR_FALLBACK=1'
+          - plat: riscv64
+            cflags: '-DYYJSON_ENABLE_SCALAR_FALLBACK=1'
 
     steps:
     - name: Checkout Repository
@@ -48,7 +66,7 @@ jobs:
             apt-get install -y gcc g++ cmake
             mkdir build
             cd build
-            cmake ../yyjson -DYYJSON_BUILD_TESTS=ON
+            cmake ../yyjson -DYYJSON_BUILD_TESTS=ON -DCMAKE_C_FLAGS="${{ matrix.cflags }}"
             cmake --build . --config Release
             ctest -C Release --output-on-failure
           '

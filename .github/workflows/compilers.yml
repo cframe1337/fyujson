@@ -258,7 +258,8 @@ jobs:
       run: |
         mkdir build
         cd build
-        cmake .. -DCMAKE_C_COMPILER=tcc -DYYJSON_BUILD_TESTS=ON
+        # tcc has no emmintrin.h/arm_neon.h; build the scalar reference
+        cmake .. -DCMAKE_C_COMPILER=tcc -DYYJSON_BUILD_TESTS=ON -DCMAKE_C_FLAGS=-DYYJSON_ENABLE_SCALAR_FALLBACK=1
         cmake --build . --config Release
         ctest -C Release --output-on-failure
 
@@ -407,7 +408,8 @@ jobs:
 
     - name: Build and Test
       run: |
-        wcc386 -w3 -I./src ./src/yyjson.c      -fo=/tmp/yyjson.obj
+        # watcom has no emmintrin.h/arm_neon.h; build the scalar reference
+        wcc386 -w3 -DYYJSON_ENABLE_SCALAR_FALLBACK=1 -I./src ./src/yyjson.c -fo=/tmp/yyjson.obj
         wcc386 -w3 -I./src ./test/compile_smoke.c -fo=/tmp/main.obj
         wlink \
           sys linux \
@@ -430,14 +432,14 @@ jobs:
 
     - name: Hosted FREESTANDING (compile + run)
       run: |
-        clang -std=c17 -Wall -Wextra -DYYJSON_FREESTANDING=1 \
+        clang -std=c17 -Wall -Wextra -DYYJSON_FREESTANDING=1 -DYYJSON_ENABLE_SCALAR_FALLBACK=1 \
           -I./src src/yyjson.c test/compile_smoke.c -o test_smoke
         ./test_smoke
 
     - name: wasm32 FREESTANDING (compile + symbol check)
       run: |
         clang -std=c17 --target=wasm32 -ffreestanding -nostdlib \
-          -DYYJSON_FREESTANDING=1 -I./src -c src/yyjson.c -o yyjson.o
+          -DYYJSON_FREESTANDING=1 -DYYJSON_ENABLE_SCALAR_FALLBACK=1 -I./src -c src/yyjson.c -o yyjson.o
 
         llvm-nm -u yyjson.o | tee yyjson_undef.txt
         if grep -E ' (fopen|fread|fwrite|fclose|malloc|free|realloc|strlen|memcmp|memcpy|memset|memmove)$' \
@@ -462,7 +464,7 @@ jobs:
 
     - name: Hosted FREESTANDING (compile + run)
       run: |
-        gcc -std=c17 -Wall -Wextra -DYYJSON_FREESTANDING=1 \
+        gcc -std=c17 -Wall -Wextra -DYYJSON_FREESTANDING=1 -DYYJSON_ENABLE_SCALAR_FALLBACK=1 \
           -I./src src/yyjson.c test/compile_smoke.c -o test_smoke
         ./test_smoke
 
@@ -479,12 +481,12 @@ jobs:
 
     - name: Hosted (compile + run)
       run: |
-        emcc -O2 -std=c17 -I./src src/yyjson.c test/compile_smoke.c -o test_smoke.js
+        emcc -O2 -std=c17 -DYYJSON_ENABLE_SCALAR_FALLBACK=1 -I./src src/yyjson.c test/compile_smoke.c -o test_smoke.js
         node test_smoke.js
 
     - name: FREESTANDING (object symbol check)
       run: |
-        emcc -c -DYYJSON_FREESTANDING=1 -I./src src/yyjson.c -o yyjson.o
+        emcc -c -DYYJSON_FREESTANDING=1 -DYYJSON_ENABLE_SCALAR_FALLBACK=1 -I./src src/yyjson.c -o yyjson.o
 
         llvm-nm -u yyjson.o | tee yyjson_undef.txt
         if grep -E ' (fopen|fread|fwrite|fclose|malloc|free|realloc|strlen|memcmp|memcpy|memset|memmove)$' \
@@ -496,14 +498,14 @@ jobs:
 
     - name: FREESTANDING (compile + run)
       run: |
-        emcc -O2 -DYYJSON_FREESTANDING=1 -I./src \
+        emcc -O2 -DYYJSON_FREESTANDING=1 -DYYJSON_ENABLE_SCALAR_FALLBACK=1 -I./src \
           src/yyjson.c test/compile_smoke.c -o test_smoke.js
         node test_smoke.js
 
     - name: FREESTANDING (bare wasm-ld + import check)
       run: |
-        emcc -c -DYYJSON_FREESTANDING=1 -I./src src/yyjson.c -o yyjson.o
-        emcc -c -DYYJSON_FREESTANDING=1 -I./src test/compile_smoke.c -o smoke.o
+        emcc -c -DYYJSON_FREESTANDING=1 -DYYJSON_ENABLE_SCALAR_FALLBACK=1 -I./src src/yyjson.c -o yyjson.o
+        emcc -c -DYYJSON_FREESTANDING=1 -DYYJSON_ENABLE_SCALAR_FALLBACK=1 -I./src test/compile_smoke.c -o smoke.o
 
         WASM_LD="$EMSDK/upstream/bin/wasm-ld"
         WASM_DIS="$EMSDK/upstream/bin/wasm-dis"
