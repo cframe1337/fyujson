@@ -26,6 +26,11 @@ All notable changes to this project will be documented in this file.
   (one lookup on the common path), and the fixed-notation writer skips a
   no-op 16-byte self-move when the decimal point precedes the first digit;
   canada.json stringify is ~4% faster. Byte-identical output.
+- The 32-byte zero fill in the fixed-notation writer is required (the
+  separator move copies `dot_ofs` digits and reads the fill beyond 21
+  digits); shortening it was measured and reverted. Forcing
+  `write_f64_raw()` inline was also reverted: fpbench improved but
+  canada.json stringify was a wash (+4/15 rounds) for 23% code growth.
 - yyjson requires SSE2 (x86) or NEON (ARM) at build time; the scalar
   reference remains under `YYJSON_DISABLE_SIMD=1` + `YYJSON_ENABLE_SCALAR_FALLBACK=1`.
 - Use a static 256-space buffer in `write_indent()` for bulk copy
