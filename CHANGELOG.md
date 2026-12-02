@@ -16,6 +16,8 @@ All notable changes to this project will be documented in this file.
   independently written shortest-round-trip double writer, byte-identical
   to the stock writer on the verified corpus but slower in practice;
   selectable via `YYJSON_FP_IND_WRITER=1` (disabled by default).
+  Roughly 1.5-2.5 ns/double slower on a synthetic all-double workload;
+  within noise on string-dominated files.
 
 #### Changed
 - yyjson requires SSE2 (x86) or NEON (ARM) at build time; the scalar

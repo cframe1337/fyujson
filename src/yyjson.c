@@ -7957,8 +7957,8 @@ static_inline u8 *write_u64(u64 val, u8 *buf) {
    the verified corpus (all powers of 10 and their neighbors, subnormal
    boundaries, rounding ties, and 4M random bit patterns; all 12 test
    suites pass) but measures ~1.5-2.5 ns/double slower through the full
-   write path (~3-6% slower writes on canada.json, ~7-10% slower on a
-   synthetic all-double workload) because its trailing-zero cascade is
+   write path (~1.5-2.5 ns/double slower on a synthetic all-double
+   workload; noise-level on string-dominated files) because its trailing-zero cascade is
    less branch-friendly than the stock emitter. Kept available for review
    and future tuning; disabled by default because this fork optimizes
    for throughput. Define YYJSON_FP_IND_WRITER=1 to enable. */
