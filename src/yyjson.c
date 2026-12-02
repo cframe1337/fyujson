@@ -9716,7 +9716,7 @@ static_inline u8 *write_indent(u8 *cur, usize level, usize spaces, bool tabs) {
                                           ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ' };
     static const char tabs_blk[16]   = { '\t', '\t', '\t', '\t', '\t', '\t', '\t', '\t',
                                          '\t', '\t', '\t', '\t', '\t', '\t', '\t', '\t' };
-    const char *blk = likely(!tabs) ? spaces_blk : tabs_blk;
+    const u8 *blk = (const u8 *)(likely(!tabs) ? spaces_blk : tabs_blk);
     usize n = tabs ? level : level * spaces;
     while (n >= 16) { byte_copy_16(cur, blk); cur += 16; n -= 16; }
     if (n >= 4) { byte_copy_4(cur, blk); cur += 4; n -= 4; }
